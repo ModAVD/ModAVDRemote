@@ -22,7 +22,7 @@ const (
 	// same time, and the strangers' of one way not more than the 24 it has for them.
 	meshStrangers, meshRequests     = 16, 28
 	publicStrangers, publicRequests = 24, 28
-	knownConns                      = 32
+	knownConns, knownEach           = 32, 16
 
 	meshIdle, publicIdle = time.Minute, 15 * time.Second
 
@@ -172,7 +172,7 @@ func (w *ways) open(ctx context.Context) {
 		return
 	}
 	w.url = "http://" + host
-	w.add(manager.Mesh, w.url, host, meshRequests, meshIdle, &manager.Gate{Listener: ln, Admit: w.n.Own, Strangers: meshStrangers, Each: 8, Known: knownConns})
+	w.add(manager.Mesh, w.url, host, meshRequests, meshIdle, &manager.Gate{Listener: ln, Admit: w.n.Own, Strangers: meshStrangers, Each: 8, Known: knownConns, KnownEach: knownEach})
 	if w.public {
 		w.reason = "no_public" // until it is there: the first certificate takes a while
 		go w.openPublic(ctx, w.round)
@@ -200,7 +200,7 @@ func (w *ways) openPublic(ctx context.Context, round int) {
 		}
 		if name := w.n.Name(); err == nil && name != "" {
 			w.reason = ""
-			w.add(manager.Public, "https://"+name, name, publicRequests, publicIdle, &manager.Gate{Listener: ln, Admit: w.visitor, Strangers: publicStrangers, Each: 8, Known: knownConns})
+			w.add(manager.Public, "https://"+name, name, publicRequests, publicIdle, &manager.Gate{Listener: ln, Admit: w.visitor, Strangers: publicStrangers, Each: 8, Known: knownConns, KnownEach: knownEach})
 			w.tell("ready", "")
 			w.mu.Unlock()
 			return

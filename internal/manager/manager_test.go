@@ -74,7 +74,7 @@ func front(t *testing.T, h http.Handler, from string) (url string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ln.Close() })
-	go Serve(&Gate{Listener: ln, Admit: func(net.Conn) (netip.AddrPort, bool) { return netip.MustParseAddrPort(from), true }, Strangers: 100, Each: 100, Known: 100}, h, time.Minute)
+	go Serve(&Gate{Listener: ln, Admit: func(net.Conn) (netip.AddrPort, bool) { return netip.MustParseAddrPort(from), true }, Strangers: 100, Each: 100, Known: 100, KnownEach: 100}, h, time.Minute)
 	return "http://" + ln.Addr().String()
 }
 
@@ -277,7 +277,7 @@ func crowd(t *testing.T, g *Gate, requests int, idle time.Duration) (dial func(f
 
 // However many strangers there are and whatever they keep open, a paired phone stays, and a new one gets in.
 func TestStrangersMakeRoom(t *testing.T) {
-	dial := crowd(t, &Gate{Strangers: 6, Each: 3, Known: 10}, 10, time.Minute)
+	dial := crowd(t, &Gate{Strangers: 6, Each: 3, Known: 10, KnownEach: 10}, 10, time.Minute)
 	phone := dial("9.9.9.9:1")
 	if code := phone.ask(t, state); code != 200 {
 		t.Fatal(code)
@@ -314,7 +314,7 @@ func TestStrangersMakeRoom(t *testing.T) {
 // A body that never comes does not keep its place for ever, on a connection nobody pushes out either.
 func TestSlowBody(t *testing.T) {
 	t.Parallel()
-	dial := crowd(t, &Gate{Strangers: 10, Each: 10, Known: 10}, 10, time.Minute)
+	dial := crowd(t, &Gate{Strangers: 10, Each: 10, Known: 10, KnownEach: 10}, 10, time.Minute)
 	c := dial("1.1.1.1:1")
 	began := time.Now()
 	io.WriteString(c, "POST /r/pair HTTP/1.1\r\nHost: h\r\nContent-Length: 100\r\n\r\n{")
@@ -333,7 +333,7 @@ func TestSlowBody(t *testing.T) {
 }
 
 func TestIdle(t *testing.T) {
-	dial := crowd(t, &Gate{Strangers: 10, Each: 10, Known: 10}, 10, 100*time.Millisecond)
+	dial := crowd(t, &Gate{Strangers: 10, Each: 10, Known: 10, KnownEach: 10}, 10, 100*time.Millisecond)
 	c := dial("1.1.1.1:1")
 	c.ask(t, page)
 	time.Sleep(500 * time.Millisecond)
@@ -344,7 +344,7 @@ func TestIdle(t *testing.T) {
 
 // The requests of paired phones have a limit as well, for each way.
 func TestTooMany(t *testing.T) {
-	dial := crowd(t, &Gate{Strangers: 10, Each: 10, Known: 10}, 2, time.Minute)
+	dial := crowd(t, &Gate{Strangers: 10, Each: 10, Known: 10, KnownEach: 10}, 2, time.Minute)
 	for range 2 {
 		c := dial("1.2.3.4:1")
 		c.ask(t, state)
@@ -384,7 +384,7 @@ func TestSayAndGone(t *testing.T) {
 func TestGate(t *testing.T) {
 	ln, dial := memory()
 	who := make(chan string, 1)
-	g := &Gate{Listener: ln, Strangers: 3, Each: 2, Known: 2, Admit: func(net.Conn) (netip.AddrPort, bool) {
+	g := &Gate{Listener: ln, Strangers: 3, Each: 2, Known: 2, KnownEach: 2, Admit: func(net.Conn) (netip.AddrPort, bool) {
 		a, err := netip.ParseAddrPort(<-who)
 		return a, err == nil
 	}}
@@ -414,28 +414,35 @@ func TestGate(t *testing.T) {
 		t.Fatal("nobody gets in")
 	}
 	a, b, c := enter("[2001:db8::1]:1"), enter("1.1.1.1:1"), enter("[2001:db8::2]:1")
-	d := enter("[2001:db8::3]:1") // the third of one user
-	if here(a) || !here(b) || !here(c) || !here(d) {
-		t.Fatal("the oldest of the same user goes")
-	}
+	d := enter("[2001:db8::3]:1")                                                   // the third of one user
+	eventually(t, func() bool { return !here(a) && here(b) && here(c) && here(d) }) // the oldest of the same user goes
 	e := enter("2.2.2.2:1")
-	if here(b) || !here(c) || !here(d) || !here(e) {
-		t.Fatal("the oldest of all goes")
-	}
+	eventually(t, func() bool { return !here(b) && here(c) && here(d) && here(e) }) // the oldest of all goes
 	c.know()
 	c.know()
 	f, h := enter("3.3.3.3:1"), enter("4.4.4.4:1")
-	if !here(c) || here(d) || !here(e) {
-		t.Fatal("one that is known stays")
-	}
+	eventually(t, func() bool { return here(c) && !here(d) && here(e) }) // one that is known stays
 	e.know()
 	f.know()
-	if here(c) || !here(e) || !here(f) || !here(h) {
-		t.Fatal("too many that are known: the oldest goes")
-	}
+	eventually(t, func() bool { return !here(c) && here(e) && here(f) && here(h) }) // too many that are known: the oldest goes
 	h.Close()
 	h.Close()
 	if here(h) {
 		t.Fatal("it is still counted")
+	}
+	// one phone that opens more and more pushes out its own, not another's
+	g.Known, g.KnownEach = 10, 2
+	first := enter("2.2.2.2:2")
+	first.know()
+	enter("2.2.2.2:3").know()
+	eventually(t, func() bool { return !here(e) && here(f) && here(first) })
+}
+
+func eventually(t *testing.T, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(5 * time.Second); !ok(); time.Sleep(5 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("never")
+		}
 	}
 }

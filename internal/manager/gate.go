@@ -13,8 +13,8 @@ type Gate struct {
 	net.Listener
 	// Admit says whose connection it is; false: it is closed before a byte of it is read.
 	Admit func(net.Conn) (netip.AddrPort, bool)
-	// The most connections of strangers, of strangers at one address, and of paired phones.
-	Strangers, Each, Known int
+	// The most connections of strangers, of strangers at one address, of paired phones, and of those at one address.
+	Strangers, Each, Known, KnownEach int
 
 	mu     sync.Mutex
 	seq    int64
@@ -34,7 +34,7 @@ func (g *Gate) Accept() (net.Conn, error) {
 		}
 		n := &guest{Conn: c, gate: g, from: from, group: group(from.Addr())}
 		if old := g.enter(n); old != nil {
-			old.Close()
+			go old.Close() // it may take a while to say goodbye
 		}
 		return n, nil
 	}
@@ -109,11 +109,14 @@ func (c *guest) know() {
 	var old *guest
 	if !c.known {
 		c.known = true
-		old = c.gate.over(c.gate.Known, func(o *guest) bool { return o.known })
+		old = c.gate.over(c.gate.KnownEach, func(o *guest) bool { return o.known && o.group == c.group })
+		if old == nil {
+			old = c.gate.over(c.gate.Known, func(o *guest) bool { return o.known })
+		}
 	}
 	c.gate.mu.Unlock()
 	if old != nil {
-		old.Close()
+		go old.Close()
 	}
 }
 
