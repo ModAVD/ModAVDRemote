@@ -1,22 +1,24 @@
 package manager
 
 import (
+	"context"
 	"net"
 	"net/netip"
 	"sync"
 )
 
-// Gate is a listener that lets only those in whom Admit knows, and not too many at the same time.
+// Gate is a listener that lets only those in whom Admit knows. Nobody can fill it up: a connection is a stranger's until the
+// manager has answered something on it that only a paired phone gets, and for a new one the oldest stranger has to go.
 type Gate struct {
 	net.Listener
 	// Admit says whose connection it is; false: it is closed before a byte of it is read.
 	Admit func(net.Conn) (netip.AddrPort, bool)
-	// Max connections, and Each of one address. More are closed right away.
-	Max, Each int
+	// The most connections of strangers, of strangers at one address, and of paired phones.
+	Strangers, Each, Known int
 
-	mu   sync.Mutex
-	all  int
-	each map[netip.Addr]int
+	mu     sync.Mutex
+	seq    int64
+	guests map[*guest]bool
 }
 
 func (g *Gate) Accept() (net.Conn, error) {
@@ -26,11 +28,15 @@ func (g *Gate) Accept() (net.Conn, error) {
 			return nil, err
 		}
 		from, ok := g.Admit(c)
-		if !ok || !g.enter(group(from.Addr())) {
+		if !ok {
 			c.Close()
 			continue
 		}
-		return &guest{Conn: c, from: from, leave: sync.OnceFunc(func() { g.exit(group(from.Addr())) })}, nil
+		n := &guest{Conn: c, gate: g, from: from, group: group(from.Addr())}
+		if old := g.enter(n); old != nil {
+			old.Close()
+		}
+		return n, nil
 	}
 }
 
@@ -45,35 +51,82 @@ func group(ip netip.Addr) netip.Addr {
 	return ip
 }
 
-func (g *Gate) enter(ip netip.Addr) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if g.all >= g.Max || g.each[ip] >= g.Each {
-		return false
-	}
-	if g.each == nil {
-		g.each = map[netip.Addr]int{}
-	}
-	g.all++
-	g.each[ip]++
-	return true
-}
-
-func (g *Gate) exit(ip netip.Addr) {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	g.all--
-	if g.each[ip]--; g.each[ip] <= 0 {
-		delete(g.each, ip)
-	}
-}
-
 // guest is a connection of the phone at from, whoever has handed it on.
 type guest struct {
 	net.Conn
+	gate  *Gate
 	from  netip.AddrPort
-	leave func()
+	group netip.Addr
+	// guarded by gate.mu
+	seq   int64
+	known bool
 }
 
 func (c *guest) RemoteAddr() net.Addr { return net.TCPAddrFromAddrPort(c.from) }
-func (c *guest) Close() error         { c.leave(); return c.Conn.Close() }
+
+func (c *guest) Close() error {
+	c.gate.mu.Lock()
+	delete(c.gate.guests, c)
+	c.gate.mu.Unlock()
+	return c.Conn.Close()
+}
+
+// enter takes n in and returns the one that has to go for it, if any.
+func (g *Gate) enter(n *guest) *guest {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if g.guests == nil {
+		g.guests = map[*guest]bool{}
+	}
+	g.seq++
+	n.seq = g.seq
+	g.guests[n] = true
+	if old := g.over(g.Each, func(o *guest) bool { return !o.known && o.group == n.group }); old != nil {
+		return old
+	}
+	return g.over(g.Strangers, func(o *guest) bool { return !o.known })
+}
+
+// over is the oldest of these when there are more than most.
+func (g *Gate) over(most int, these func(*guest) bool) (oldest *guest) {
+	n := 0
+	for o := range g.guests {
+		if these(o) {
+			if n++; oldest == nil || o.seq < oldest.seq {
+				oldest = o
+			}
+		}
+	}
+	if n <= most {
+		return nil
+	}
+	return oldest
+}
+
+// know: the manager has answered c as it answers paired phones only.
+func (c *guest) know() {
+	c.gate.mu.Lock()
+	var old *guest
+	if !c.known {
+		c.known = true
+		old = c.gate.over(c.gate.Known, func(o *guest) bool { return o.known })
+	}
+	c.gate.mu.Unlock()
+	if old != nil {
+		old.Close()
+	}
+}
+
+func (c *guest) isKnown() bool {
+	c.gate.mu.Lock()
+	defer c.gate.mu.Unlock()
+	return c.known
+}
+
+type guestKey struct{}
+
+// guestOf is the connection a request came in by; nil when it did not come through a Gate.
+func guestOf(ctx context.Context) *guest {
+	c, _ := ctx.Value(guestKey{}).(*guest)
+	return c
+}

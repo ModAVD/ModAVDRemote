@@ -18,8 +18,13 @@ const (
 	meshPort   = "20080"
 	publicPort = "443"
 
-	// Together less than the 64 requests the manager takes at the same time.
-	meshRequests, publicRequests = 28, 28
+	// The requests of all, strangers' connections and paired phones' requests, are less than the 100 the manager takes at the
+	// same time, and the strangers' of one way not more than the 24 it has for them.
+	meshStrangers, meshRequests     = 16, 28
+	publicStrangers, publicRequests = 24, 28
+	knownConns                      = 32
+
+	meshIdle, publicIdle = time.Minute, 15 * time.Second
 
 	offlineAfter = 20 * time.Second // of trying to connect
 	publicAgain  = time.Minute
@@ -167,7 +172,7 @@ func (w *ways) open(ctx context.Context) {
 		return
 	}
 	w.url = "http://" + host
-	w.add(manager.Mesh, w.url, host, meshRequests, &manager.Gate{Listener: ln, Admit: w.n.Own, Max: 48, Each: 16})
+	w.add(manager.Mesh, w.url, host, meshRequests, meshIdle, &manager.Gate{Listener: ln, Admit: w.n.Own, Strangers: meshStrangers, Each: 8, Known: knownConns})
 	if w.public {
 		w.reason = "no_public" // until it is there: the first certificate takes a while
 		go w.openPublic(ctx, w.round)
@@ -175,10 +180,10 @@ func (w *ways) open(ctx context.Context) {
 	w.tell("ready", "")
 }
 
-func (w *ways) add(kind, url, host string, requests int, ln net.Listener) {
+func (w *ways) add(kind, url, host string, requests int, idle time.Duration, ln net.Listener) {
 	w.open_ = append(w.open_, ln)
 	w.list = append(w.list, manager.Way{Kind: kind, URL: url})
-	go manager.Serve(ln, w.m.Handler(kind, host, requests))
+	go manager.Serve(ln, w.m.Handler(kind, host, requests), idle)
 }
 
 // openPublic tries until the internet is there: the user may still be changing what their network allows.
@@ -195,7 +200,7 @@ func (w *ways) openPublic(ctx context.Context, round int) {
 		}
 		if name := w.n.Name(); err == nil && name != "" {
 			w.reason = ""
-			w.add(manager.Public, "https://"+name, name, publicRequests, &manager.Gate{Listener: ln, Admit: w.visitor, Max: 64, Each: 12})
+			w.add(manager.Public, "https://"+name, name, publicRequests, publicIdle, &manager.Gate{Listener: ln, Admit: w.visitor, Strangers: publicStrangers, Each: 8, Known: knownConns})
 			w.tell("ready", "")
 			w.mu.Unlock()
 			return

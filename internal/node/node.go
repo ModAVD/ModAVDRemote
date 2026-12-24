@@ -110,8 +110,17 @@ func (n *Node) Address() netip.Addr {
 	return ip
 }
 
-// Listen takes connections from the user's network. It is no port of this computer: the library has a network of its own.
-func (n *Node) Listen(addr string) (net.Listener, error) { return n.srv.Listen("tcp", addr) }
+// Listen takes connections from the user's network, once the device is connected. It is no port of this computer: the
+// library has a network of its own.
+func (n *Node) Listen(addr string) (net.Listener, error) {
+	// The first time, this takes back what an earlier run that was cut off has left open to the internet.
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	if _, err := n.srv.Up(ctx); err != nil {
+		return nil, err
+	}
+	return n.srv.Listen("tcp", addr)
+}
 
 // ErrNoPublic: the user's network does not allow it, or not yet.
 var ErrNoPublic = errors.New("Funnel is not available")

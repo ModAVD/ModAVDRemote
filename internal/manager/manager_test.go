@@ -3,7 +3,6 @@ package manager
 import (
 	"bufio"
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -75,7 +74,7 @@ func front(t *testing.T, h http.Handler, from string) (url string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { ln.Close() })
-	go Serve(&Gate{Listener: ln, Admit: func(net.Conn) (netip.AddrPort, bool) { return netip.MustParseAddrPort(from), true }, Max: 100, Each: 100}, h)
+	go Serve(&Gate{Listener: ln, Admit: func(net.Conn) (netip.AddrPort, bool) { return netip.MustParseAddrPort(from), true }, Strangers: 100, Each: 100, Known: 100}, h, time.Minute)
 	return "http://" + ln.Addr().String()
 }
 
@@ -157,7 +156,7 @@ func TestStreams(t *testing.T) {
 	})
 	ln, dial := memory()
 	defer ln.Close()
-	go Serve(ln, m.Handler(Mesh, "h", 10))
+	go Serve(ln, m.Handler(Mesh, "h", 10), time.Minute)
 	slow := dial()
 	defer slow.Close()
 	io.WriteString(slow, "GET /r/instances/0/screen HTTP/1.1\r\nHost: h\r\n\r\n")
@@ -211,37 +210,152 @@ func memory() (net.Listener, func() net.Conn) {
 	return l, func() net.Conn { a, b := net.Pipe(); l.conns <- b; return a }
 }
 
-func TestTooMany(t *testing.T) {
-	in := make(chan struct{}, 10)
-	m, _, _ := connect(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/r/events" {
-			w.(http.Flusher).Flush()
-			in <- struct{}{}
-			<-r.Context().Done()
+// paired answers as the manager does: a cookie is a key.
+func paired(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case !strings.HasPrefix(r.URL.Path, "/r/"):
+	case r.URL.Path == "/r/pair":
+		io.ReadAll(r.Body)
+		w.WriteHeader(http.StatusForbidden)
+	case r.Header.Get("Cookie") == "":
+		w.WriteHeader(http.StatusUnauthorized)
+	case r.URL.Path == "/r/events":
+		w.(http.Flusher).Flush()
+		<-r.Context().Done()
+	}
+}
+
+// line is one connection of a phone, for requests one after the other.
+type line struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (l line) ask(t *testing.T, request string) int {
+	t.Helper()
+	l.SetDeadline(time.Now().Add(5 * time.Second))
+	io.WriteString(l, strings.ReplaceAll(request, "\n", "\r\n")+"\r\n\r\n")
+	res, err := http.ReadResponse(l.r, nil)
+	if err != nil {
+		return 0
+	}
+	if res.Header.Get("Transfer-Encoding") == "" && res.ContentLength >= 0 {
+		io.Copy(io.Discard, res.Body)
+	}
+	return res.StatusCode
+}
+
+func (l line) open() bool {
+	l.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	_, err := l.r.Peek(1)
+	var late net.Error
+	return err == nil || errors.As(err, &late) && late.Timeout()
+}
+
+const (
+	state = "GET /r/state HTTP/1.1\nHost: h\nCookie: key"
+	page  = "GET / HTTP/1.1\nHost: h"
+)
+
+// crowd is a way with these limits; from says which address the next connection comes from.
+func crowd(t *testing.T, g *Gate, requests int, idle time.Duration) (dial func(from string) line) {
+	t.Helper()
+	m, _, _ := connect(t, paired)
+	ln, open := memory()
+	t.Cleanup(func() { ln.Close() })
+	who := make(chan string, 1)
+	g.Listener = ln
+	g.Admit = func(net.Conn) (netip.AddrPort, bool) { return netip.MustParseAddrPort(<-who), true }
+	go Serve(g, m.Handler(Public, "h", requests), idle)
+	return func(from string) line {
+		who <- from
+		c := open()
+		t.Cleanup(func() { c.Close() })
+		return line{c, bufio.NewReader(c)}
+	}
+}
+
+// However many strangers there are and whatever they keep open, a paired phone stays, and a new one gets in.
+func TestStrangersMakeRoom(t *testing.T) {
+	dial := crowd(t, &Gate{Strangers: 6, Each: 3, Known: 10}, 10, time.Minute)
+	phone := dial("9.9.9.9:1")
+	if code := phone.ask(t, state); code != 200 {
+		t.Fatal(code)
+	}
+	var idle []line
+	for i := range 20 {
+		c := dial(netip.AddrPortFrom(netip.AddrFrom4([4]byte{1, 1, 1, byte(i / 2)}), 1).String())
+		if i%2 == 0 {
+			c.ask(t, page)
+		} else { // says that something comes, and sends nothing
+			io.WriteString(c, "POST /r/pair HTTP/1.1\r\nHost: h\r\nContent-Length: 100\r\n\r\n{")
 		}
-	})
-	h := m.Handler(Public, "h", 2)
-	url := front(t, h, "1.2.3.4:1")
-	ctx, cancel := context.WithCancel(t.Context())
-	for range 2 {
-		r, _ := http.NewRequestWithContext(ctx, "GET", url+"/r/events", nil)
-		r.Host = "h"
-		go http.DefaultTransport.RoundTrip(r)
-		<-in
+		idle = append(idle, c)
 	}
-	if code, _ := ask(t, "GET", url, "h", nil); code != 503 {
-		t.Errorf("%d", code)
+	if code := phone.ask(t, state); code != 200 {
+		t.Errorf("the paired phone: %d", code)
 	}
-	if code, _ := ask(t, "GET", front(t, m.Handler(Mesh, "h", 2), "100.1.1.1:1"), "h", nil); code != 200 {
-		t.Errorf("the other way: %d", code)
+	if code := dial("8.8.8.8:1").ask(t, state); code != 200 {
+		t.Errorf("another connection of a paired phone: %d", code)
 	}
-	cancel()
-	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
-		if code, _ := ask(t, "GET", url, "h", nil); code == 200 {
+	if idle[0].open() || !idle[len(idle)-1].open() {
+		t.Error("the oldest has to go, not the newest")
+	}
+	// one address alone only pushes itself out
+	other := dial("2.2.2.2:1")
+	for range 6 {
+		dial("3.3.3.3:1")
+	}
+	if !other.open() {
+		t.Error("one address has pushed out another")
+	}
+}
+
+// A body that never comes does not keep its place for ever, on a connection nobody pushes out either.
+func TestSlowBody(t *testing.T) {
+	t.Parallel()
+	dial := crowd(t, &Gate{Strangers: 10, Each: 10, Known: 10}, 10, time.Minute)
+	c := dial("1.1.1.1:1")
+	began := time.Now()
+	io.WriteString(c, "POST /r/pair HTTP/1.1\r\nHost: h\r\nContent-Length: 100\r\n\r\n{")
+	c.SetDeadline(began.Add(bodyTime + 5*time.Second))
+	for {
+		if _, err := c.r.ReadByte(); err != nil {
 			break
-		} else if time.Now().After(end) {
-			t.Fatal("their places are not free again")
 		}
+	}
+	if took := time.Since(began); took < bodyTime || took > bodyTime+4*time.Second {
+		t.Errorf("over after %v", took)
+	}
+	if code := dial("1.1.1.1:2").ask(t, "GET /r/state HTTP/1.1\nHost: h\nContent-Length: 1\n\nx"); code != 400 {
+		t.Errorf("a GET with a body: %d", code)
+	}
+}
+
+func TestIdle(t *testing.T) {
+	dial := crowd(t, &Gate{Strangers: 10, Each: 10, Known: 10}, 10, 100*time.Millisecond)
+	c := dial("1.1.1.1:1")
+	c.ask(t, page)
+	time.Sleep(500 * time.Millisecond)
+	if c.open() {
+		t.Error("it stays")
+	}
+}
+
+// The requests of paired phones have a limit as well, for each way.
+func TestTooMany(t *testing.T) {
+	dial := crowd(t, &Gate{Strangers: 10, Each: 10, Known: 10}, 2, time.Minute)
+	for range 2 {
+		c := dial("1.2.3.4:1")
+		c.ask(t, state)
+		io.WriteString(c, "GET /r/events HTTP/1.1\r\nHost: h\r\nCookie: key\r\n\r\n")
+		if _, err := http.ReadResponse(c.r, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c := dial("1.2.3.4:1")
+	if first, second := c.ask(t, state), c.ask(t, state); first != 200 || second != 503 {
+		t.Errorf("%d %d", first, second)
 	}
 }
 
@@ -270,7 +384,7 @@ func TestSayAndGone(t *testing.T) {
 func TestGate(t *testing.T) {
 	ln, dial := memory()
 	who := make(chan string, 1)
-	g := &Gate{Listener: ln, Max: 3, Each: 2, Admit: func(net.Conn) (netip.AddrPort, bool) {
+	g := &Gate{Listener: ln, Strangers: 3, Each: 2, Known: 2, Admit: func(net.Conn) (netip.AddrPort, bool) {
 		a, err := netip.ParseAddrPort(<-who)
 		return a, err == nil
 	}}
@@ -279,46 +393,49 @@ func TestGate(t *testing.T) {
 		for {
 			c, err := g.Accept()
 			if err != nil {
-				close(in)
 				return
 			}
 			in <- c
 		}
 	}()
-	try := func(from string) net.Conn {
-		t.Helper()
+	enter := func(from string) *guest {
 		who <- from
-		out := dial()
-		closed := make(chan struct{})
-		go func() { out.Read(make([]byte, 1)); close(closed) }()
-		select {
-		case c := <-in:
-			if c.RemoteAddr().String() != from {
-				t.Errorf("%s is called %s", from, c.RemoteAddr())
-			}
-			return c
-		case <-closed:
-			return nil
+		dial()
+		c := (<-in).(*guest)
+		if c.RemoteAddr().String() != from {
+			t.Errorf("%s is called %s", from, c.RemoteAddr())
 		}
+		return c
 	}
-	a, b := try("1.1.1.1:1"), try("1.1.1.1:2")
-	if a == nil || b == nil || try("1.1.1.1:3") != nil || try("nobody") != nil {
-		t.Fatal("two of one address, and nobody else")
+	here := func(c *guest) bool { g.mu.Lock(); defer g.mu.Unlock(); return g.guests[c] }
+	who <- "nobody"
+	refused := dial()
+	if _, err := refused.Read(make([]byte, 1)); err == nil || len(in) > 0 {
+		t.Fatal("nobody gets in")
 	}
-	c := try("[2001:db8::1]:1")
-	if c == nil || try("2.2.2.2:1") != nil {
-		t.Fatal("three in all")
+	a, b, c := enter("[2001:db8::1]:1"), enter("1.1.1.1:1"), enter("[2001:db8::2]:1")
+	d := enter("[2001:db8::3]:1") // the third of one user
+	if here(a) || !here(b) || !here(c) || !here(d) {
+		t.Fatal("the oldest of the same user goes")
 	}
-	a.Close()
-	a.Close()
-	if try("[2001:db8::2]:1") == nil {
-		t.Fatal("no place after one has left")
+	e := enter("2.2.2.2:1")
+	if here(b) || !here(c) || !here(d) || !here(e) {
+		t.Fatal("the oldest of all goes")
 	}
-	b.Close()
-	if try("[2001:db8::3]:1") != nil {
-		t.Fatal("a third one of the same user")
+	c.know()
+	c.know()
+	f, h := enter("3.3.3.3:1"), enter("4.4.4.4:1")
+	if !here(c) || here(d) || !here(e) {
+		t.Fatal("one that is known stays")
 	}
-	if g.Close(); !errors.Is(func() error { _, err := g.Accept(); return err }(), net.ErrClosed) {
-		t.Fatal("open")
+	e.know()
+	f.know()
+	if here(c) || !here(e) || !here(f) || !here(h) {
+		t.Fatal("too many that are known: the oldest goes")
+	}
+	h.Close()
+	h.Close()
+	if here(h) {
+		t.Fatal("it is still counted")
 	}
 }

@@ -41,7 +41,12 @@ func network(t *testing.T, sameUser bool) string {
 
 func join(t *testing.T, control, name string) *Node {
 	t.Helper()
-	n, err := start(&tsnet.Server{Dir: t.TempDir(), Hostname: name, ControlURL: control})
+	return joinWith(t, control, name, t.TempDir())
+}
+
+func joinWith(t *testing.T, control, name, dir string) *Node {
+	t.Helper()
+	n, err := start(&tsnet.Server{Dir: dir, Hostname: name, ControlURL: control})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,6 +106,39 @@ func TestMesh(t *testing.T) {
 				t.Errorf("open to other computers: %v", ports)
 			}
 		})
+	}
+}
+
+// A run that was cut off with the internet open leaves that in the folder. The next one, which may not have it, takes it back.
+func TestLeftOpen(t *testing.T) {
+	t.Parallel()
+	control, dir := network(t, true), t.TempDir()
+	first := joinWith(t, control, "pc", dir)
+	if _, err := first.ListenPublic(":443"); err != nil {
+		t.Fatal(err)
+	}
+	open := func(n *Node) bool {
+		c, err := n.lc.GetServeConfig(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c != nil && len(c.AllowFunnel) > 0
+	}
+	if !open(first) {
+		t.Fatal("not open")
+	}
+	first.Close() // without closing the listener, as when the process is killed
+	second := joinWith(t, control, "pc", dir)
+	if !open(second) {
+		t.Skip("the library forgets it by itself now")
+	}
+	ln, err := second.Listen(":20080")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if open(second) {
+		t.Error("still open to the internet")
 	}
 }
 

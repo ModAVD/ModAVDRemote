@@ -64,7 +64,10 @@ type Manager struct {
 // them together that one does not hold up the others.
 const (
 	bufferEach = 256 << 10
-	maxStreams = 64
+	maxStreams = 100 // what the manager takes
+
+	bodyTime   = 10 * time.Second // for the few bytes a phone sends
+	answerTime = 30 * time.Second // for a phone to take an answer that is no stream
 )
 
 // Connect speaks first: the manager answers on in as soon as it has seen it on out.
@@ -102,7 +105,8 @@ func (m *Manager) Say(s Status) {
 }
 
 // Handler passes the requests that come in by this way on to the manager. host is what they have to be addressed to; at most
-// max of them are on their way at the same time, so that the internet cannot take the place of the private network.
+// max requests of paired phones are on their way at the same time, so that one way cannot take the place of the other. A
+// stranger's connection has one at a time, and the Gate counts those.
 //
 // RemoteAddr of a request has to be the phone's, as far as it is known.
 func (m *Manager) Handler(way, host string, max int) http.Handler {
@@ -118,6 +122,12 @@ func (m *Manager) Handler(way, host string, max int) http.Handler {
 			r.Out.Header.Set(wayHeader, way)
 			r.Out.Header.Set(peerHeader, r.In.RemoteAddr)
 		},
+		ModifyResponse: func(res *http.Response) error {
+			if c := guestOf(res.Request.Context()); c != nil && pairedOnly(res) {
+				c.know()
+			}
+			return nil
+		},
 		ErrorHandler: func(w http.ResponseWriter, _ *http.Request, _ error) { w.WriteHeader(http.StatusBadGateway) },
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -125,21 +135,31 @@ func (m *Manager) Handler(way, host string, max int) http.Handler {
 			w.WriteHeader(http.StatusForbidden)
 			return
 		}
-		select {
-		case places <- struct{}{}:
-			defer func() { <-places }()
-		default:
-			w.WriteHeader(http.StatusServiceUnavailable)
+		if r.Method == http.MethodGet && r.ContentLength != 0 {
+			w.WriteHeader(http.StatusBadRequest) // no page sends that
 			return
+		}
+		if c := guestOf(r.Context()); c == nil || c.isKnown() {
+			select {
+			case places <- struct{}{}:
+				defer func() { <-places }()
+			default:
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 		}
 		for name := range r.Header {
 			if strings.HasPrefix(strings.ToLower(name), "modavd-") {
 				delete(r.Header, name)
 			}
 		}
+		// all but the two streams are short: who sends or takes nothing must not keep a place
+		rc := http.NewResponseController(w)
+		if r.ContentLength != 0 {
+			rc.SetReadDeadline(time.Now().Add(bodyTime))
+		}
 		if !strings.HasSuffix(r.URL.Path, "/screen") && r.URL.Path != "/r/events" {
-			// all but the two streams are short: a phone that takes nothing must not keep its place
-			http.NewResponseController(w).SetWriteDeadline(time.Now().Add(30 * time.Second))
+			rc.SetWriteDeadline(time.Now().Add(answerTime))
 		}
 		defer func() {
 			// how a proxy ends an answer that broke off: the connection is closed, nothing is logged
@@ -153,12 +173,21 @@ func (m *Manager) Handler(way, host string, max int) http.Handler {
 	})
 }
 
-// Serve answers on ln until it is closed. It has no other handler than h and writes no log.
-func Serve(ln net.Listener, h http.Handler) error {
+// pairedOnly: only a phone with a key gets this answer.
+func pairedOnly(res *http.Response) bool {
+	path := res.Request.URL.Path
+	return res.StatusCode == http.StatusOK && (path == "/r/state" || path == "/r/events" || strings.HasPrefix(path, "/r/instances/"))
+}
+
+// Serve answers on ln until it is closed; a connection may be idle for this long. It writes no log.
+func Serve(ln net.Listener, h http.Handler, idle time.Duration) error {
 	s := &http.Server{
-		Handler:                      h,
-		ReadHeaderTimeout:            10 * time.Second,
-		IdleTimeout:                  60 * time.Second,
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       idle,
+		ConnContext: func(ctx context.Context, c net.Conn) context.Context {
+			return context.WithValue(ctx, guestKey{}, c)
+		},
 		MaxHeaderBytes:               16 << 10,
 		DisableGeneralOptionsHandler: true,
 		ErrorLog:                     log.New(io.Discard, "", 0),
