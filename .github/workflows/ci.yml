@@ -1,0 +1,44 @@
+name: ci
+
+# Checks only: it builds the program to see that it builds, and throws it away. Nothing is uploaded or released, see AGENTS.md.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: format, dependencies, vet
+        shell: pwsh
+        run: |
+          $files = gofmt -l .
+          if ($files) { throw "not formatted: $files" }
+          go mod verify
+          if ($LASTEXITCODE) { exit 1 }
+          go mod tidy -diff
+          if ($LASTEXITCODE) { exit 1 }
+          go vet ./...
+          exit $LASTEXITCODE
+      - name: test
+        run: go test ./...
+      - name: build as the README says
+        shell: pwsh
+        run: ./build.ps1

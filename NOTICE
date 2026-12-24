@@ -1,0 +1,56 @@
+ModAVDRemote
+Copyright 2026 qiyinxi
+
+本仓库的代码按 GNU Affero General Public License 第 3 版或（由你选择）任何更新的版本发布
+（SPDX：AGPL-3.0-or-later），全文见 LICENSE。
+The code in this repository is under the GNU Affero General Public License, version 3 or (at your option)
+any later version (SPDX: AGPL-3.0-or-later). See LICENSE.
+
+本仓库不含第三方代码。构建时会从 Go 模块代理下载下列模块并编进程序，它们各按自己的许可证发布，
+许可证全文在 Go 的模块缓存里（go env GOMODCACHE）。
+There is no code of others in this repository. A build downloads the following modules from the Go module
+proxy and links them into the program. Each is under its own license; the full texts are in Go's module
+cache (go env GOMODCACHE).
+
+Go 标准库和运行时 / the Go standard library and runtime, Copyright 2009 The Go Authors, BSD-3-Clause
+（https://go.dev/LICENSE）
+
+  filippo.io/edwards25519                   BSD-3-Clause  v1.2.0
+  github.com/alexbrainman/sspi              BSD-3-Clause  v0.0.0-20250919150558-7d374ff0d59e
+  github.com/coder/websocket                ISC           v1.8.15
+  github.com/creachadair/msync              BSD-2-Clause  v0.10.1
+  github.com/dblohm7/wingoes                BSD-3-Clause  v0.0.0-20260526185140-fb298caac7ca
+  github.com/fxamacker/cbor/v2              MIT           v2.9.3
+  github.com/gaissmai/bart                  MIT           v0.29.0
+  github.com/go-json-experiment/json        BSD-3-Clause  v0.0.0-20260820222146-c27c302e5fc3
+  github.com/golang/groupcache              Apache-2.0    v0.0.0-20241129210726-2c02b8208cf8
+  github.com/google/btree                   Apache-2.0    v1.1.3
+  github.com/hdevalence/ed25519consensus    BSD-3-Clause  v0.2.0
+  github.com/huin/goupnp                    BSD-2-Clause  v1.3.0
+  github.com/klauspost/compress             Apache-2.0    v1.20.2
+  github.com/mitchellh/go-ps                MIT           v1.0.0
+  github.com/pires/go-proxyproto            Apache-2.0    v0.15.0
+  github.com/tailscale/certstore            MIT           v0.1.1-0.20260409135935-3638fb84b77d
+  github.com/tailscale/go-winio             MIT           v0.0.0-20231025203758-c4f33415bf55
+  github.com/tailscale/hujson               BSD-3-Clause  v0.0.0-20260727124030-b80ff77dac4f
+  github.com/tailscale/web-client-prebuilt  BSD-3-Clause  v0.0.0-20260917222731-e0ed2d0d0fea
+  github.com/tailscale/wireguard-go         MIT           v0.0.0-20261204003109-5d2f71d36889
+  github.com/x448/float16                   MIT           v0.8.4
+  go4.org/mem                               Apache-2.0    v0.0.0-20240501181205-ae6ca9944745
+  go4.org/netipx                            BSD-3-Clause  v0.0.0-20260823151212-3075585bcbeb
+  golang.org/x/crypto                       BSD-3-Clause  v0.59.0
+  golang.org/x/exp                          BSD-3-Clause  v0.0.0-20260908205506-85c1c2202aba
+  golang.org/x/net                          BSD-3-Clause  v0.62.0
+  golang.org/x/oauth2                       BSD-3-Clause  v0.37.0
+  golang.org/x/sync                         BSD-3-Clause  v0.25.0
+  golang.org/x/sys                          BSD-3-Clause  v0.50.0
+  golang.org/x/term                         BSD-3-Clause  v0.48.0
+  golang.org/x/text                         BSD-3-Clause  v0.44.0
+  golang.org/x/time                         BSD-3-Clause  v0.16.0
+  golang.zx2c4.com/wintun                   MIT           v0.0.0-20230126152724-0fa3db229ce2
+  golang.zx2c4.com/wireguard/windows        MIT           v1.0.1
+  gvisor.dev/gvisor                         Apache-2.0    v0.0.0-20261117040555-0303b2605d5e
+  tailscale.com                             BSD-3-Clause  v1.106.8
+
+tailscale.com 另附专利授权，见其仓库的 PATENTS。
+tailscale.com comes with a patent grant as well, see PATENTS in its repository.
