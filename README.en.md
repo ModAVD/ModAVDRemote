@@ -8,7 +8,7 @@ ModAVD itself only supports phones in the same LAN. This module is not released 
 
 - 64-bit (x64) Windows only, with a ModAVD manager that can import a remote access module.
 - Phones connected through the module **can only view**. They cannot tap, type, start or shut down.
-- The network part is the open source library of [Tailscale](https://tailscale.com). You need a Tailscale account of your own.
+- The network part is the open source library of [Tailscale](https://github.com/tailscale/tailscale). You need a Tailscale account of your own.
 
 ## Two ways
 

@@ -8,7 +8,7 @@ ModAVD 自己只支持同一局域网里的手机。这个模块不随 ModAVD �
 
 - 只支持 64 位（x64）Windows，需要带有「远程访问模块」导入功能的 ModAVD 管理器。
 - 通过模块连接的手机**只能查看画面**，不能点按、打字或开关机。
-- 网络部分用的是 [Tailscale](https://tailscale.com) 的开源库，需要你自己的 Tailscale 账号。
+- 网络部分用的是 [Tailscale](https://github.com/tailscale/tailscale) 的开源库，需要你自己的 Tailscale 账号。
 
 ## 两种用法
 
