@@ -48,7 +48,7 @@ Only use a file you have built yourself, never one somebody gives you: it runs w
 
    The computer is called `modavd` in your Tailscale network. For another name add `--name <name>` (small letters, digits and `-`).
 
-2. In the manager open Components, click Select files… in the row Remote access module, and choose `out\modavd-remote.exe`.
+2. In the manager open Components, click Choose files… in the row Remote access module, and choose `out\modavd-remote.exe`.
 3. Open Phone access and turn on Use the remote access module.
 4. On the phone open the Tailscale app, sign in to the same account and connect.
 5. In Phone access choose Private network under Network, and scan the QR code with the phone.
